@@ -1,0 +1,88 @@
+{
+  "settings": {
+    "sample_rate": 22050,
+    "record_duration_sec": 2.0,
+    "confidence_threshold": 0.65,
+    "cooldown_sec": 1.2,
+    "target_samples_per_class": 30
+  },
+  "commands": [
+    {
+      "id": "ses_ac",
+      "name": "Ses Aç",
+      "whistle_hint": "Yükselen tek ıslık (fiyuu ↗)",
+      "action": "volume_up",
+      "is_background": false
+    },
+    {
+      "id": "ses_kis",
+      "name": "Ses Kıs",
+      "whistle_hint": "Alçalan tek ıslık (fiyuu ↘)",
+      "action": "volume_down",
+      "is_background": false
+    },
+    {
+      "id": "sessize_al",
+      "name": "Sessize Al (Mute)",
+      "whistle_hint": "Tek kısa keskin ıslık (•)",
+      "action": "volume_mute",
+      "is_background": false
+    },
+    {
+      "id": "oynat_duraklat",
+      "name": "Medya Oynat / Duraklat",
+      "whistle_hint": "İki kısa kesik ıslık (• •)",
+      "action": "media_play_pause",
+      "is_background": false
+    },
+    {
+      "id": "sonraki_parca",
+      "name": "Sonraki Parça",
+      "whistle_hint": "Kısa ıslık + Yükselen ıslık (• ↗)",
+      "action": "media_next",
+      "is_background": false
+    },
+    {
+      "id": "onceki_parca",
+      "name": "Önceki Parça",
+      "whistle_hint": "Alçalan ıslık + Kısa ıslık (↘ •)",
+      "action": "media_prev",
+      "is_background": false
+    },
+    {
+      "id": "masaustu_goster",
+      "name": "Masaüstünü Göster",
+      "whistle_hint": "Yükselip alçalan tepe ıslık (↗↘)",
+      "action": "show_desktop",
+      "is_background": false
+    },
+    {
+      "id": "pencere_degistir",
+      "name": "Pencere Değiştir (Alt+Tab)",
+      "whistle_hint": "Alçalıp yükselen vadi ıslık (↘↗)",
+      "action": "switch_window",
+      "is_background": false
+    },
+    {
+      "id": "ekran_goruntusu",
+      "name": "Ekran Görüntüsü Aracı",
+      "whistle_hint": "Üç kısa kesik ıslık (• • •)",
+      "action": "screenshot",
+      "is_background": false
+    },
+    {
+      "id": "asagi_kaydir",
+      "name": "Sayfayı Aşağı Kaydır",
+      "whistle_hint": "Düz uzun veya titrek ıslık (~~~)",
+      "action": "scroll_down",
+      "is_background": false
+    },
+    {
+      "id": "arka_plan",
+      "name": "Arka Plan / Gürültü (Komut Yok)",
+      "whistle_hint": "Konuşma, klavye/mouse sesi, nefes, ortam sessizliği",
+      "action": "none",
+      "is_background": true
+    }
+  ]
+}
