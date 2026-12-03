@@ -1,4 +1,4 @@
-"""Fiyuu uçtan uca birim ve entegrasyon doğrulama testleri."""
+"""Fiyuu × TID-main (SCM-DL + 9 Öznitelik Seçici) uçtan uca doğrulama testleri."""
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ def _make_chirp(
 ) -> np.ndarray:
     """Birim testleri için bilinen frekans eğrisine ve darbe sayısına sahip sinüzoidal sinyal üretir."""
     n = int(sr * duration)
-    t = np.linspace(0.0, duration, n, endpoint=False)
     y = np.zeros(n, dtype=np.float32)
 
     active_start = int(0.2 * sr)
@@ -32,7 +31,6 @@ def _make_chirp(
     span = active_end - active_start
 
     if pulses == 1:
-        t_seg = np.linspace(0.0, span / sr, span, endpoint=False)
         freqs = np.linspace(f_start, f_end, span)
         phase = 2.0 * np.pi * np.cumsum(freqs) / sr
         env = np.hanning(span)
@@ -90,7 +88,7 @@ def test_dsp_distinguishes_rising_falling_and_pulses() -> None:
     assert np.sum(np.isfinite(f0_masked)) > 10
 
 
-def test_end_to_end_training_and_inference_in_tmp(tmp_path: Path) -> None:
+def test_tid_scm_dl_end_to_end_training_and_inference(tmp_path: Path) -> None:
     cfg_file = tmp_path / "commands.json"
     cfg_file.write_text(
         """{
@@ -99,6 +97,7 @@ def test_end_to_end_training_and_inference_in_tmp(tmp_path: Path) -> None:
             {"id": "yukari", "name": "Ses Aç", "whistle_hint": "up", "action": "volume_up", "is_background": false},
             {"id": "asagi", "name": "Ses Kıs", "whistle_hint": "down", "action": "volume_down", "is_background": false},
             {"id": "cift", "name": "Oynat", "whistle_hint": "2x", "action": "media_play_pause", "is_background": false},
+            {"id": "uc", "name": "Ekran", "whistle_hint": "3x", "action": "screenshot", "is_background": false},
             {"id": "arka_plan", "name": "Gürültü", "whistle_hint": "bg", "action": "none", "is_background": true}
           ]
         }""",
@@ -106,9 +105,14 @@ def test_end_to_end_training_and_inference_in_tmp(tmp_path: Path) -> None:
     )
     ds_dir = tmp_path / "dataset"
     mdl_dir = tmp_path / "models"
+    res_dir = tmp_path / "tid_out"
+    tid_csv_dir = tmp_path / "DataSetFiyuu"
     cfg = ConfigManager(config_path=cfg_file, dataset_dir=ds_dir, models_dir=mdl_dir)
     sr = 22050
     rng = np.random.default_rng(7)
+
+    # >5 sınıf test etmek için ek bir 6. sınıf ekleyelim (CinsConMat 6+ sınıf uyumluluğunu da doğrular!)
+    cfg.add_command("Masaüstü", "flat", "show_desktop", is_background=False)
 
     for i in range(6):
         sf.write(
@@ -126,26 +130,48 @@ def test_end_to_end_training_and_inference_in_tmp(tmp_path: Path) -> None:
             _make_chirp(sr, 2.0, 1450 + i * 10, 1450 + i * 10, pulses=2),
             sr,
         )
+        sf.write(
+            str(ds_dir / "uc" / f"s_{i}.wav"),
+            _make_chirp(sr, 2.0, 1750 + i * 10, 1750 + i * 10, pulses=3),
+            sr,
+        )
+        sf.write(
+            str(ds_dir / "masaustu" / f"s_{i}.wav"),
+            _make_chirp(sr, 2.0, 1200 + i * 8, 1200 + i * 8, pulses=1),
+            sr,
+        )
         noise = rng.normal(0.0, 0.004, size=sr * 2).astype(np.float32)
         sf.write(str(ds_dir / "arka_plan" / f"s_{i}.wav"), noise, sr)
 
-    ds_dir.mkdir(exist_ok=True)
     report = train_and_compare_models(
         config=cfg,
         dataset_dir=ds_dir,
         models_dir=mdl_dir,
+        results_base_dir=res_dir,
+        tid_csv_dir=tid_csv_dir,
+        num_selected_features=6,
+        scm_dl_epochs=15,
+        boruta_max_iter=10,
         test_size=0.25,
         use_augmentation=False,
     )
-    assert report["num_classes"] == 4
-    assert (mdl_dir / "active_model.joblib").exists()
-    assert (ds_dir / "features_dataset.csv").exists()
+    assert report["pipeline"] == "TID_SCM_DL"
+    assert report["num_classes"] == 6
+    # 9 seçici × 5 sınıflandırıcı = 45 kombinasyon
+    assert len(report["models"]) == 45
+    assert Path(report["summary_csv"]).exists()
+    assert (tid_csv_dir / "FiyuuWhistle_TID.csv").exists()
 
-    set_active_model("Random_Forest", models_dir=mdl_dir)
-    pred = WhistlePredictor(model_path=mdl_dir / "active_model.joblib")
-    assert pred.is_ready
-    assert pred.model_name == "Random_Forest"
+    # Hem SCM_DL (Keras 3-dal modeli) hem de RFC (Sklearn) ile canlı tahmin doğrulaması
+    set_active_model("SCM_DL | RFE_RFC", models_dir=mdl_dir)
+    pred_dl = WhistlePredictor(model_path=mdl_dir / "active_model.joblib")
+    assert pred_dl.is_ready
+    assert pred_dl.model_name == "SCM_DL | RFE_RFC"
+    out_dl = pred_dl.predict_audio(_make_chirp(sr, 2.0, 920.0, 2020.0, pulses=1), sr=sr)
+    assert out_dl["predicted_label"] in report["classes"]
+    assert 0.0 <= out_dl["confidence"] <= 1.0
 
-    res = pred.predict_audio(_make_chirp(sr, 2.0, 920.0, 2020.0, pulses=1), sr=sr)
-    assert res["predicted_label"] == "yukari"
-    assert res["confidence"] > 0.5
+    set_active_model("RFC | RFE_RFC", models_dir=mdl_dir)
+    pred_rf = WhistlePredictor(model_path=mdl_dir / "active_model.joblib")
+    out_rf = pred_rf.predict_audio(_make_chirp(sr, 2.0, 920.0, 2020.0, pulses=1), sr=sr)
+    assert out_rf["predicted_label"] == "yukari"

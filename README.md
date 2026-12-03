@@ -1,6 +1,6 @@
-# 🎵 Fiyuu — Islıkla Bilgisayar Kontrol Sistemi (Machine Learning Projesi)
+# 🎵 Fiyuu × TID (SCM-DL) — Islıkla Bilgisayar Kontrol Sistemi
 
-**Fiyuu**, mikrofondan kaydedeceğiniz kendi ıslık veri setinizle yerel olarak eğitilen, **en az 10 farklı ıslık komutunu** sınıflandırıp düşük gecikmeli **C (`win_control.dll`) + Python (`ctypes`)** köprüsü üzerinden Windows bilgisayarınızı kontrol eden uçtan uca bir Makine Öğrenmesi projesidir.
+**Fiyuu**, mikrofondan kaydedeceğiniz kendi ıslık veri setinizle **en az 10 farklı ıslık komutunu** sınıflandırıp düşük gecikmeli **C (`win_control.dll`) + Python (`ctypes`)** köprüsü üzerinden Windows bilgisayarınızı kontrol eden, makine öğrenmesi tarafında ise hocanızın **TID (`SCM-DL: Split-Combine-Merge Deep Learning`)** mimarisini (`TID-main`) kullanan uçtan uca bir projedir.
 
 ---
 
@@ -12,52 +12,52 @@ Masaüstü stüdyosunu başlatmak için klasördeki **`baslat.bat`** dosyasına 
 .\.venv\Scripts\python.exe main.py
 ```
 
----
+Hocanızın `TID-main` komut satırı akışıyla birebir aynı biçimde (`k` seçilecek öznitelik sayısı ile) çalıştırmak isterseniz:
 
-## 🧭 Adım Adım İş Akışı (Veri Setiniz Henüz Hazır Olmadığı İçin)
-
-Uygulama 4 ardışık sekmeden oluşur:
-
-### 1. Sekme: Komutlar & Islık Kurgusu (`config/commands.json`)
-- Başlangıç şablonu olarak **10 farklı ıslık komutu + 1 `Arka Plan / Gürültü` negatif sınıfı** (toplam 11 sınıf) hazır tanımlanmıştır.
-- Veri setinize ve kendi ıslık kabiliyetinize göre her komutun **adını**, **ıslık desen notunu** (örn. yükselen `↗`, alçalan `↘`, 2 kesik `• •`, 3 kesik `• • •`, tepe `↗↘`) ve **tetikleyeceği Windows aksiyonunu** dilediğiniz an değiştirebilir veya yeni komutlar ekleyebilirsiniz.
-- **`⚡ Aksiyonu Şimdi Test Et (C DLL)`** butonuyla C modülünün ses, medya ve pencere kontrollerini anında doğrulayabilirsiniz.
-
-### 2. Sekme: Kayıt Stüdyosu (`dataset/<komut_id>/`)
-- **`🧪 Serbest Deneme (Kaydetmez)`**: Veri setine başlamadan önce farklı ıslık şekillerini deneyip alt grafikte **Spektrogram + $f_0$ Perde Eğrisi (Sarı Çizgi)** ve **Darbe (Pulse) Sayısı** çıktısını incelemenizi sağlar. Birbirinden en kolay ayrışan 10 ıslık desenini böylece görerek seçebilirsiniz!
-- **`🔴 Tek Kayıt Al`** ve **`🔁 Seri Kayıt Başlat`**: Seçtiğiniz sınıf için arka arkaya hızlıca 2.0 saniyelik `.wav` kayıtları alır. Hatalı kaydı **`🗑️ Son Kaydı Sil`** ile tek tıkla geri alabilirsiniz.
-- **Öneri**: Her ıslık komutu için **25–40 kayıt** ve `Arka Plan / Gürültü` sınıfı için konuşma, klavye tıklaması, nefes ve oda sessizliği içeren **35–50 kayıt** almanız yanlış tetiklemeleri (false positive) neredeyse sıfıra indirir.
-
-### 3. Sekme: Model Eğitimi ve Karşılaştırma (`src/ml/`)
-- Veri sızıntısını (*data leakage*) önlemek için önce **Stratified Train/Test** ayrımı yapılır, ardından yalnızca eğitim verisine isteğe bağlı **Ses Çoğaltma (Augmentation: zaman kaydırma, kazanç, ortam gürültüsü, mikro perde kayması)** ve `StandardScaler` uygulanır.
-- Her ses penceresinden **85 boyutlu yorumlanabilir öznitelik vektörü** çıkarılır:
-  - **Ritim & Zarf (10)**: Darbe sayısı (`num_pulses`), aktif süre, ilk/son darbe oranı, zamansal ağırlık merkezi.
-  - **Perde Eğrisi / $f_0$ Dinamikleri (14)**: Başlangıç zamanından bağımsız (shift-invariant) doğrusal eğim (`f0_slope_hz`), parabolik eğrilik (`f0_curvature_hz`), baş/orta/son üçlü ortalamalar, vibrato oranı.
-  - **Spektral Tonalite (9)**: Islık bandı enerji oranı (`480–4200 Hz`), spektral tepe keskinliği (`spectral_crest`), düzlük (`flatness`), kütle merkezi (`centroid`), ZCR.
-  - **Cepstral Temsil (52)**: 13 MFCC + 13 Delta-MFCC ortalama ve standart sapmaları.
-- Tek tıkla **7 farklı model** (`Dummy_Baseline`, `Logistic_Regression`, `KNN`, `SVM_RBF`, `Random_Forest`, `Extra_Trees`, `MLP_NeuralNet`) eğitilir, çapraz doğrulama (Stratified K-Fold CV) ve test hata matrisi (Confusion Matrix) karşılaştırılır. İstediğiniz modeli canlı kontrol için aktif edebilirsiniz.
-
-### 4. Sekme: Canlı Bilgisayar Kontrolü
-- Gerçek zamanlı mikrofondan halka tampon (*ring buffer*) ve `0.18 sn` ön-kayıt (*pre-roll*) ile ıslığı başından sonuna bölmeden yakalar, aktif ML modeliyle sınıflandırır ve güven eşiğini (`Confidence Threshold`) geçen komutları `win_control.dll` üzerinden anında çalıştırır.
+```powershell
+.\.venv\Scripts\python.exe run_tid_whistle.py 12
+```
 
 ---
 
-## 📊 Machine Learning Ders Raporu Notebook'u
+## 🧠 TID (`SCM-DL`) Entegrasyonu Nasıl Çalışır?
 
-Veri setinizi kaydettikten sonra ders sunumu ve raporunuz için hazırlanan analiz defterini çalıştırabilirsiniz:
+1. **Akustik Öznitelik Çıkarımı (`src/ml/features.py`)**:
+   Her 2.0 saniyelik ıslık penceresinden **darbe ritmi (10)**, **başlangıç kaymasına duyarsız $f_0$ perde eğrisi (14)**, **spektral tonalite (9)** ve **MFCC + Delta-MFCC (52)** olmak üzere toplam **85 öznitelik** çıkarılır ve `DataSetFiyuu/FiyuuWhistle_TID.csv` (`Branch` hedef sütunuyla) olarak dışa aktarılır.
+2. **TID Ön-İşleme ve 9 Öznitelik Seçme Yöntemi (`TID-main/feature_selection/`)**:
+   Veri sızıntısını önlemek için önce katmanlı eğitim/test ayrımı yapılır, `MinMaxScaler` yalnızca eğitim verisinde fit edilir ve aşağıdaki **9 seçici** ile en iyi `k` öznitelik (varsayılan `k = 12`) seçilir:
+   - `SelKBest_chi2`, `SelKBest_ANOVA`, `SelKBest_MI`
+   - `LassoKBest`
+   - `BorutaKBest_RF`
+   - `RFE_RFC`, `RFE_ETC`, `RFE_SVC`, `RFE_DTC`
+3. **5 Sınıflandırıcı × 9 Öznitelik Seçici = 45 Deney (`TID-main/classifiers/` & `models/SCM_DL_BaseModel.py`)**:
+   - **`SCM_DL`** (*Split-Combine-Merge Deep Learning*: `k` özniteliği 3 paralel dala bölen, ikili birleştirme katmanları ve birleşik yoğun katmanla sınıflandıran özel derin öğrenme ağı)
+   - **`RFC`** (Random Forest), **`ETC`** (Extra Trees), **`SVC`** (Support Vector Classifier), **`DTC`** (Decision Tree)
+4. **Otomatik TID Rapor Çıktıları (`Results_<k>/`)**:
+   - `Figures<timestamp>/`: 9 öznitelik sıralama grafiği
+   - `Confusions<timestamp>/`: 45 kombinasyonun Confusion Matrix `.png`/`.csv` ve `CinsRocRecPrec` ROC grafikleri
+   - `FE_Results_<timestamp>.txt`: Seçilen öznitelikler, `Ortak Feature Set` ve `Bileske Feature Set`
+   - `ResultDF_<k>_Features_<timestamp>.csv`: `9 × 5` özet doğruluk tablosu
+
+---
+
+## 🧭 Masaüstü Uygulaması İş Akışı
+
+- **1. Sekme — Komutlar & Islık Kurgusu**: 10+ ıslık komutu ve `arka_plan` sınıfını düzenleyin, yeni komut ekleyin ve C DLL aksiyonlarını tek tıkla test edin.
+- **2. Sekme — Kayıt Stüdyosu**: `🧪 Serbest Deneme` ile ıslıkların $f_0$ perde eğrisini ve darbe sayısını görerek desenlerinize karar verin; `🔁 Seri Kayıt` ile hızlıca veri setinizi oluşturun.
+- **3. Sekme — TID & SCM-DL Eğitimi**: Seçilecek öznitelik sayısını (`k = 6, 9, 12, 15, 18, 24`) ve `SCM_DL` epoch değerini seçip 45 kombinasyonu eğitin; istediğiniz `(Sınıflandırıcı | Öznitelik Seçici)` çiftini canlı kontrol için aktif edin.
+- **4. Sekme — Canlı Bilgisayar Kontrolü**: Seçilen `k` öznitelik ve aktif `SCM_DL` / `Sklearn` modeliyle gerçek zamanlı ıslıklarınızı algılayıp `win_control.dll` ile bilgisayarınızı yönetin.
+
+---
+
+## 📊 Ders Raporu Notebook'u
 
 ```powershell
 .\.venv\Scripts\jupyter.exe notebook notebooks/ml_analiz_ve_karsilastirma.ipynb
 ```
 
-Notebook içerisinde veri şeması kontrolü, eksik/aykırı değer analizi, sınıf dağılımı, akustik öznitelik görselleştirmeleri, **PCA 2B izdüşümü**, **Stratified K-Fold + %95 Bootstrap güven aralıkları**, **7 model karşılaştırması**, **Confusion Matrix** ve **Öznitelik Önem Düzeyi (Feature Importance)** analizleri yer alır.
-
 ---
 
-## 🛠️ C Modülünü Yeniden Derleme (İsteğe Bağlı)
+## 📚 Akademik Referans (`TID-main`)
 
-`c_ext/win_control.dll` hazır derlenmiş durumdadır. C kaynak kodunda (`c_ext/win_control.c`) değişiklik yaparsanız Visual Studio MSVC veya MinGW GCC ile yeniden derlemek için:
-
-```powershell
-cmd.exe /c c_ext\build_dll.bat
-```
+- Abidin, D., & Erdem, M. G. (2025). *SCM-DL: Split-Combine-Merge Deep Learning Model Integrated With Feature Selection in Sports for Talent Identification*. IEEE Access, 13, 71148-71172. `doi: 10.1109/ACCESS.2025.3562551`

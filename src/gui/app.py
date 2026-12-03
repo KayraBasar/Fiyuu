@@ -138,7 +138,7 @@ class FiyuuApp(ctk.CTk):
 
         self.tab_cmds = self.tabs.add("1. Komutlar & Islık Kurgusu")
         self.tab_studio = self.tabs.add("2. Kayıt Stüdyosu (Dataset)")
-        self.tab_train = self.tabs.add("3. Model Eğitimi (ML)")
+        self.tab_train = self.tabs.add("3. TID & SCM-DL Eğitimi")
         self.tab_live = self.tabs.add("4. Canlı Bilgisayar Kontrolü")
 
         self._init_tab_commands()
@@ -432,16 +432,30 @@ class FiyuuApp(ctk.CTk):
         top = ctk.CTkFrame(self.tab_train)
         top.grid(row=0, column=0, columnspan=2, sticky="ew", padx=8, pady=(8, 4))
 
+        ctk.CTkLabel(top, text="Seçilecek Öznitelik (k):").pack(side="left", padx=(12, 4), pady=10)
+        self.opt_k_features = ctk.CTkOptionMenu(
+            top, values=["6", "9", "12", "15", "18", "24"], width=75
+        )
+        self.opt_k_features.set("12")
+        self.opt_k_features.pack(side="left", padx=(0, 10), pady=10)
+
+        ctk.CTkLabel(top, text="SCM_DL Epoch:").pack(side="left", padx=(4, 4), pady=10)
+        self.opt_scm_epochs = ctk.CTkOptionMenu(
+            top, values=["50", "100", "120", "150", "200"], width=80
+        )
+        self.opt_scm_epochs.set("120")
+        self.opt_scm_epochs.pack(side="left", padx=(0, 12), pady=10)
+
         self.sw_augment = ctk.CTkSwitch(
             top,
-            text="Eğitim Verisi Çoğaltma (Augmentation: x4 - Yalnızca Train Ayrımına Uygulanır)",
+            text="Train Veri Çoğaltma (x4)",
         )
         self.sw_augment.select()
-        self.sw_augment.pack(side="left", padx=14, pady=12)
+        self.sw_augment.pack(side="left", padx=8, pady=10)
 
         self.btn_train = ctk.CTkButton(
             top,
-            text="🚀 Modelleri Eğit ve Karşılaştır",
+            text="🚀 TID (9 Seçici × SCM-DL) Eğit",
             height=40,
             fg_color="#2a7b53",
             hover_color="#1f5e3e",
@@ -464,8 +478,8 @@ class FiyuuApp(ctk.CTk):
 
         ctk.CTkLabel(
             left,
-            text="Model Karşılaştırma Sonuçları (7 Model)",
-            font=ctk.CTkFont(size=15, weight="bold"),
+            text="TID Sonuçları: 9 Öznitelik Seçici × 5 Sınıflandırıcı (RFC, ETC, SVC, DTC, SCM_DL)",
+            font=ctk.CTkFont(size=14, weight="bold"),
         ).pack(anchor="w", padx=14, pady=(12, 6))
 
         self.txt_train_results = ctk.CTkTextbox(
@@ -476,17 +490,17 @@ class FiyuuApp(ctk.CTk):
         sel_row = ctk.CTkFrame(left, fg_color="transparent")
         sel_row.pack(fill="x", padx=12, pady=(0, 12))
 
-        ctk.CTkLabel(sel_row, text="Aktif Model:").pack(side="left", padx=(0, 8))
+        ctk.CTkLabel(sel_row, text="Aktif Kombinasyon:").pack(side="left", padx=(0, 6))
         self.opt_model_choice = ctk.CTkOptionMenu(
             sel_row,
-            values=["SVM_RBF"],
-            width=200,
+            values=["SCM_DL | RFE_RFC"],
+            width=235,
         )
-        self.opt_model_choice.pack(side="left", padx=6)
+        self.opt_model_choice.pack(side="left", padx=4)
 
         ctk.CTkButton(
             sel_row,
-            text="Seçili Modeli Canlı Kontrol İçin Aktif Et",
+            text="Canlı Kontrol İçin Aktif Et",
             command=self._on_activate_chosen_model,
         ).pack(side="left", padx=8)
 
@@ -1033,11 +1047,15 @@ class FiyuuApp(ctk.CTk):
     def _on_start_training(self) -> None:
         self.btn_train.configure(state="disabled")
         use_aug = bool(self.sw_augment.get())
+        k_val = int(self.opt_k_features.get())
+        ep_val = int(self.opt_scm_epochs.get())
 
         def worker() -> None:
             try:
                 rep = train_and_compare_models(
                     config=self.config_mgr,
+                    num_selected_features=k_val,
+                    scm_dl_epochs=ep_val,
                     use_augmentation=use_aug,
                     progress_cb=lambda m: self.ui_queue.put(("train_progress", m)),
                 )
@@ -1058,23 +1076,27 @@ class FiyuuApp(ctk.CTk):
 
     def _render_training_report(self, rep: dict[str, Any]) -> None:
         self.txt_train_results.delete("1.0", "end")
+        k_sel = rep.get("num_selected_features", "-")
+        res_dir = rep.get("results_dir", "-")
         header = (
             f"Ham Kayıt: {rep['num_raw_samples']} | "
-            f"Eğitim Örneği: {rep['num_train_samples_effective']} | "
-            f"Test Örneği: {rep['num_test_samples']} | "
-            f"Sınıf Sayısı: {rep['num_classes']}\n"
-            f"Otomatik Seçilen En İyi Model: {rep['best_model']}  |  "
-            f"Aktif Model: {rep.get('active_model', rep['best_model'])}\n"
-            + "-" * 72
+            f"Train: {rep['num_train_samples_effective']} | "
+            f"Test: {rep['num_test_samples']} | "
+            f"Sınıf: {rep['num_classes']} | Seçilen Öznitelik (k): {k_sel}\n"
+            f"TID Çıktı Klasörü: {res_dir}\n"
+            f"En İyi: {rep['best_model']}  |  Aktif: {rep.get('active_model', rep['best_model'])}\n"
+            + "-" * 74
             + "\n"
-            f"{'Model Adı':<22} {'CV Macro-F1':<14} {'Test Acc':<11} {'Test F1':<11} {'Gecikme'}\n"
-            + "-" * 72
+            f"{'Sınıflandırıcı | Seçici':<30} {'Test Acc':<11} {'Macro-F1':<11} {'Süre'}\n"
+            + "-" * 74
             + "\n"
         )
         self.txt_train_results.insert("end", header)
 
         models_sorted = sorted(
-            rep["models"], key=lambda x: x["test_f1_macro"], reverse=True
+            rep["models"],
+            key=lambda x: (x["test_f1_macro"], x["test_accuracy"]),
+            reverse=True,
         )
         selectable_names = []
         active_name = rep.get("active_model", rep["best_model"])
@@ -1083,17 +1105,23 @@ class FiyuuApp(ctk.CTk):
         for m in models_sorted:
             star = "★ " if m["model_name"] == active_name else "  "
             line = (
-                f"{star}{m['model_name']:<20} "
-                f"%{m['cv_f1_macro_mean'] * 100:>5.1f}±{m['cv_f1_macro_std'] * 100:>4.1f}   "
-                f"%{m['test_accuracy'] * 100:>6.1f}    "
-                f"%{m['test_f1_macro'] * 100:>6.1f}    "
+                f"{star}{m['model_name']:<28} "
+                f"%{m['test_accuracy'] * 100:>6.1f}     "
+                f"%{m['test_f1_macro'] * 100:>6.1f}     "
                 f"{m['inference_ms']:.2f} ms\n"
             )
             self.txt_train_results.insert("end", line)
-            if not m.get("is_baseline"):
-                selectable_names.append(m["model_name"])
+            selectable_names.append(m["model_name"])
             if m["model_name"] == active_name:
                 active_entry = m
+
+        sel_feats = active_entry.get("selected_feature_names", [])
+        if sel_feats:
+            self.txt_train_results.insert(
+                "end",
+                "\n" + "-" * 74 + f"\nAktif Modelin Seçtiği {len(sel_feats)} Öznitelik:\n"
+                + ", ".join(sel_feats) + "\n",
+            )
 
         if selectable_names:
             self.opt_model_choice.configure(values=selectable_names)
@@ -1142,7 +1170,7 @@ class FiyuuApp(ctk.CTk):
             set_active_model(chosen)
             self._refresh_all_views()
             self.lbl_train_status.configure(
-                text=f"✓ Aktif model '{chosen}' olarak güncellendi!",
+                text=f"✓ Aktif kombinasyon '{chosen}' olarak güncellendi!",
                 text_color="#66d9a0",
             )
         except Exception as exc:

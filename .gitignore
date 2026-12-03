@@ -18,6 +18,11 @@ c_ext/*.lib
 # Dataset audio files & trained model binaries (large local artifacts)
 dataset/**/*.wav
 models/*.joblib
+models/*.keras
+DataSetFiyuu/*.csv
+Results_*/
+TID-main/TID-main/DataSetTID/*.csv
+TID-main/TID-main/Results_*/
 
 # OS / IDE
 .DS_Store
