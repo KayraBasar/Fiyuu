@@ -1,0 +1,26 @@
+{
+  "idx_to_label": [
+    "ses_ac",
+    "ses_kis",
+    "sessize_al",
+    "oynat_duraklat",
+    "sonraki_parca",
+    "onceki_parca",
+    "masaustu_goster",
+    "pencere_degistir",
+    "ekran_goruntusu",
+    "arka_plan"
+  ],
+  "label_to_idx": {
+    "ses_ac": 0,
+    "ses_kis": 1,
+    "sessize_al": 2,
+    "oynat_duraklat": 3,
+    "sonraki_parca": 4,
+    "onceki_parca": 5,
+    "masaustu_goster": 6,
+    "pencere_degistir": 7,
+    "ekran_goruntusu": 8,
+    "arka_plan": 9
+  }
+}

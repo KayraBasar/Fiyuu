@@ -1,0 +1,74 @@
+{
+  "settings": {
+    "sample_rate": 22050,
+    "record_duration_sec": 2.0,
+    "confidence_threshold": 0.6,
+    "cooldown_sec": 1.2,
+    "target_samples_per_class": 20
+  },
+  "commands": [
+    {
+      "id": "mlend_potter",
+      "name": "[MLEnd] Potter Islık Melodisi",
+      "whistle_hint": "MLEnd Hums & Whistles - Hedwig teması (insan ıslığı)",
+      "action": "volume_up",
+      "is_background": false
+    },
+    {
+      "id": "mlend_starwars",
+      "name": "[MLEnd] StarWars Islık Melodisi",
+      "whistle_hint": "MLEnd Hums & Whistles - Imperial March (insan ıslığı)",
+      "action": "volume_down",
+      "is_background": false
+    },
+    {
+      "id": "mlend_panther",
+      "name": "[MLEnd] Pink Panther Islığı",
+      "whistle_hint": "MLEnd Hums & Whistles - Kesikli kromatik ıslık",
+      "action": "volume_mute",
+      "is_background": false
+    },
+    {
+      "id": "mlend_rain",
+      "name": "[MLEnd] Singin in the Rain Islığı",
+      "whistle_hint": "MLEnd Hums & Whistles - Ritmik yükselen-alçalan ıslık",
+      "action": "media_play_pause",
+      "is_background": false
+    },
+    {
+      "id": "mlend_hakuna",
+      "name": "[MLEnd] Hakuna Matata Islığı",
+      "whistle_hint": "MLEnd Hums & Whistles - Akıcı orta perde ıslık",
+      "action": "media_next",
+      "is_background": false
+    },
+    {
+      "id": "mlend_mamma",
+      "name": "[MLEnd] Mamma Mia Islığı",
+      "whistle_hint": "MLEnd Hums & Whistles - Kısa tekrarlı darbe ıslık",
+      "action": "media_prev",
+      "is_background": false
+    },
+    {
+      "id": "mlend_showman",
+      "name": "[MLEnd] Showman Islığı",
+      "whistle_hint": "MLEnd Hums & Whistles - Güçlü yükselen perde ıslığı",
+      "action": "show_desktop",
+      "is_background": false
+    },
+    {
+      "id": "mlend_frozen",
+      "name": "[MLEnd] Frozen Islığı",
+      "whistle_hint": "MLEnd Hums & Whistles - Uzun tiz geçişli ıslık",
+      "action": "switch_window",
+      "is_background": false
+    },
+    {
+      "id": "arka_plan",
+      "name": "[FSD50K + ESC-50 + Nonspeech7k] Arka Plan",
+      "whistle_hint": "FSD50K (konuşma, klavye, nefes) + ESC-50 (mouse, öksürük) + Nonspeech7k (gülme, esneme)",
+      "action": "none",
+      "is_background": true
+    }
+  ]
+}

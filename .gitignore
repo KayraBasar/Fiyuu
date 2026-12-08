@@ -17,9 +17,14 @@ c_ext/*.lib
 
 # Dataset audio files & trained model binaries (large local artifacts)
 dataset/**/*.wav
+external_test_dataset/**/*.wav
+external_test_cache/
 models/*.joblib
-models/*.keras
+models/**/*.keras
+models_test/
 DataSetFiyuu/*.csv
+DataSetFiyuu_Test/
+test_tid_results/
 Results_*/
 TID-main/TID-main/DataSetTID/*.csv
 TID-main/TID-main/Results_*/

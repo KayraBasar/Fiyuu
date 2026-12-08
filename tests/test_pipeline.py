@@ -12,6 +12,7 @@ from src.audio.dsp import (
     detect_pulses,
     extract_pitch_contour,
 )
+from src.audio.external_datasets import TEST_CONFIG_PATH, extract_best_2s_window
 from src.config_manager import ConfigManager
 from src.control.os_controller import AVAILABLE_ACTIONS, OSController
 from src.ml.features import FEATURE_NAMES, extract_feature_dict, extract_feature_vector
@@ -51,6 +52,18 @@ def test_config_has_at_least_10_whistle_commands() -> None:
     active_cmds = cfg.active_whistle_commands()
     assert len(active_cmds) >= 10
     assert any(c.get("is_background") for c in cfg.commands)
+
+    test_cfg = ConfigManager(
+        config_path=TEST_CONFIG_PATH,
+        dataset_dir=TEST_CONFIG_PATH.parent.parent / "external_test_dataset",
+        models_dir=TEST_CONFIG_PATH.parent.parent / "models_test",
+    )
+    assert len(test_cfg.active_whistle_commands()) == 8
+    long_sig = np.zeros(22050 * 5, dtype=np.float32)
+    long_sig[22050 * 2 : 22050 * 4] = _make_chirp(22050, 2.0, 1000.0, 1800.0, pulses=1)
+    win = extract_best_2s_window(long_sig, sr=22050, target_sr=22050, window_sec=2.0)
+    assert win.shape == (44100,)
+    assert float(np.max(np.abs(win))) > 0.5
 
 
 def test_native_c_controller_loaded() -> None:

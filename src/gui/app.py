@@ -15,23 +15,28 @@ import customtkinter as ctk
 import librosa
 import matplotlib
 import numpy as np
+import soundfile as sf
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
 from src.audio import (
+    EXTERNAL_DATASET_DIR,
+    TEST_CONFIG_PATH,
     LiveWhistleListener,
     compute_whistle_activity,
     detect_pulses,
+    download_all_three_test_datasets,
     extract_pitch_contour,
+    get_windows_mic_status,
     list_input_devices,
     play_audio,
     record_fixed_window,
     save_wav_sample,
+    unmute_windows_mic,
 )
-from src.config_manager import ConfigManager
+from src.config_manager import CONFIG_PATH, DATASET_DIR, MODELS_DIR, PROJECT_ROOT, ConfigManager
 from src.control import AVAILABLE_ACTIONS, OSController
 from src.ml import (
-    REPORT_PATH,
     WhistlePredictor,
     set_active_model,
     train_and_compare_models,
@@ -51,13 +56,17 @@ class FiyuuApp(ctk.CTk):
         self.geometry("1260x820")
         self.minsize(1100, 740)
 
-        self.config_mgr = ConfigManager()
+        self.dataset_mode: str = "personal"  # "personal" veya "external_test"
+        self.config_mgr = ConfigManager(
+            config_path=CONFIG_PATH, dataset_dir=DATASET_DIR, models_dir=MODELS_DIR
+        )
         self.os_ctrl = OSController(auto_build=True)
-        self.predictor = WhistlePredictor()
+        self.predictor = WhistlePredictor(model_path=MODELS_DIR / "active_model.joblib")
 
         self.ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.devices = list_input_devices()
         self.selected_device_idx: int | None = None
+        self.inspect_sample_cursor: int = 0
 
         # Durum değişkenleri
         self.selected_cmd_id: str = (
@@ -90,10 +99,21 @@ class FiyuuApp(ctk.CTk):
 
         title_lbl = ctk.CTkLabel(
             header,
-            text="🎵 Fiyuu — Islıkla Bilgisayar Kontrol Sistemi",
-            font=ctk.CTkFont(size=20, weight="bold"),
+            text="🎵 Fiyuu — Islıkla Bilgisayar Kontrol",
+            font=ctk.CTkFont(size=18, weight="bold"),
         )
-        title_lbl.pack(side="left", padx=16, pady=12)
+        title_lbl.pack(side="left", padx=(14, 10), pady=12)
+
+        self.seg_profile = ctk.CTkSegmentedButton(
+            header,
+            values=[
+                "🎙️ Kendi Veri Setim",
+                "🌐 Web Test Veri Seti (MLEnd+FSD50K+ESC50)",
+            ],
+            command=self._on_profile_switched,
+        )
+        self.seg_profile.set("🎙️ Kendi Veri Setim")
+        self.seg_profile.pack(side="left", padx=8, pady=12)
 
         self.lbl_model_badge = ctk.CTkLabel(
             header,
@@ -275,14 +295,32 @@ class FiyuuApp(ctk.CTk):
             width=360,
             command=self._on_mic_changed,
         )
+        self.opt_mic.set(dev_names[0])
+        self._on_mic_changed(dev_names[0])
         self.opt_mic.pack(side="left", padx=6, pady=8)
 
         ctk.CTkButton(
             top_bar,
-            text="🔄 Cihazları Yenile",
-            width=130,
+            text="🔄 Yenile",
+            width=85,
             command=self._refresh_mic_list,
-        ).pack(side="left", padx=6, pady=8)
+        ).pack(side="left", padx=4, pady=8)
+
+        self.btn_unmute_mic = ctk.CTkButton(
+            top_bar,
+            text="🔊 Mikrofon Sessizini Aç",
+            width=165,
+            fg_color="#c0392b",
+            hover_color="#962d22",
+            command=self._on_unmute_mic_clicked,
+        )
+        self.lbl_mic_state = ctk.CTkLabel(
+            top_bar,
+            text="Mikrofon kontrol ediliyor...",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#94a3b8",
+        )
+        self.lbl_mic_state.pack(side="left", padx=8, pady=8)
 
         self.lbl_total_wavs = ctk.CTkLabel(
             top_bar,
@@ -290,6 +328,7 @@ class FiyuuApp(ctk.CTk):
             font=ctk.CTkFont(size=13, weight="bold"),
         )
         self.lbl_total_wavs.pack(side="right", padx=16, pady=8)
+        self._check_windows_mic_async()
 
         # Sol sınıf seçim listesi
         left = ctk.CTkFrame(self.tab_studio)
@@ -363,22 +402,32 @@ class FiyuuApp(ctk.CTk):
 
         self.btn_rec_dry = ctk.CTkButton(
             ctrl_row,
-            text="🧪 Serbest Deneme (Kaydetmez)",
+            text="🧪 Serbest Deneme",
             height=40,
             fg_color="#2980b9",
             command=lambda: self._start_studio_record(save_to_dataset=False),
         )
-        self.btn_rec_dry.pack(side="left", padx=6)
+        self.btn_rec_dry.pack(side="left", padx=4)
+
+        self.btn_inspect_sample = ctk.CTkButton(
+            ctrl_row,
+            text="📂 Örnek İncele & Dinle",
+            height=40,
+            fg_color="#16a085",
+            hover_color="#117a65",
+            command=self._inspect_next_class_sample,
+        )
+        self.btn_inspect_sample.pack(side="left", padx=4)
 
         self.btn_play_last = ctk.CTkButton(
             ctrl_row,
-            text="▶️ Dinle",
-            width=85,
+            text="▶️ Tekrar Çal",
+            width=95,
             height=40,
             state="disabled",
             command=self._play_last_recording,
         )
-        self.btn_play_last.pack(side="left", padx=6)
+        self.btn_play_last.pack(side="left", padx=4)
 
         self.btn_del_last = ctk.CTkButton(
             ctrl_row,
@@ -644,6 +693,98 @@ class FiyuuApp(ctk.CTk):
     # ------------------------------------------------------------------
     # Görünüm Yenileme Yardımcıları
     # ------------------------------------------------------------------
+    def _on_profile_switched(self, value: str) -> None:
+        if self.live_listener and self.live_listener.is_running:
+            self._toggle_live_control()
+
+        if value.startswith("🌐"):
+            self.dataset_mode = "external_test"
+            test_models_dir = PROJECT_ROOT / "models_test"
+            self.config_mgr = ConfigManager(
+                config_path=TEST_CONFIG_PATH,
+                dataset_dir=EXTERNAL_DATASET_DIR,
+                models_dir=test_models_dir,
+            )
+            self.predictor = WhistlePredictor(
+                model_path=test_models_dir / "active_model.joblib"
+            )
+        else:
+            self.dataset_mode = "personal"
+            self.config_mgr = ConfigManager(
+                config_path=CONFIG_PATH,
+                dataset_dir=DATASET_DIR,
+                models_dir=MODELS_DIR,
+            )
+            self.predictor = WhistlePredictor(
+                model_path=MODELS_DIR / "active_model.joblib"
+            )
+
+        if self.config_mgr.commands:
+            self.selected_cmd_id = self.config_mgr.commands[0]["id"]
+            self.studio_cmd_id = self.selected_cmd_id
+        self.inspect_sample_cursor = 0
+        self.last_saved_path = None
+        self.btn_del_last.configure(state="disabled")
+        self._refresh_all_views()
+
+    def _inspect_next_class_sample(self) -> None:
+        folder = self.config_mgr.dataset_dir / self.studio_cmd_id
+        wavs = sorted(folder.glob("*.wav")) if folder.exists() else []
+        if not wavs:
+            if self.dataset_mode == "external_test":
+                if messagebox.askyesno(
+                    "Web Test Veri Seti Boş",
+                    "Hazır test veri seti henüz indirilmemiş görünüyor. Şimdi internetten "
+                    "(MLEnd + FSD50K + ESC-50 + Nonspeech7k) otomatik indirilsin mi?",
+                ):
+                    self._download_external_datasets_async()
+                return
+            messagebox.showinfo(
+                "Kayıt Yok",
+                f"'{self.studio_cmd_id}' sınıfında henüz incelenecek bir .wav dosyası yok.",
+            )
+            return
+
+        wav_path = wavs[self.inspect_sample_cursor % len(wavs)]
+        self.inspect_sample_cursor = (self.inspect_sample_cursor + 1) % len(wavs)
+
+        y, file_sr = sf.read(str(wav_path), dtype="float32")
+        if y.ndim > 1:
+            y = np.mean(y, axis=1)
+        sr = int(self.config_mgr.settings.get("sample_rate", 22050))
+        if file_sr != sr:
+            y = librosa.resample(y, orig_sr=file_sr, target_sr=sr)
+
+        self.last_recorded_audio = y
+        self.btn_play_last.configure(state="normal")
+        play_audio(y, sr=sr)
+
+        wad = compute_whistle_activity(y, sr=sr)
+        num_pulses, _, _, _ = detect_pulses(y, sr=sr)
+        self.lbl_studio_status.configure(
+            text=(
+                f"📂 İncelenen Örnek [{self.inspect_sample_cursor}/{len(wavs)}]: {wav_path.name} | "
+                f"Darbe: {num_pulses} | Baskın Frekans: {wad['dominant_freq_hz']:.0f} Hz"
+            ),
+            text_color="#2ecc71",
+        )
+        self._draw_studio_plots(y, sr=sr)
+
+    def _download_external_datasets_async(self) -> None:
+        self.btn_inspect_sample.configure(state="disabled")
+
+        def worker() -> None:
+            try:
+                res = download_all_three_test_datasets(
+                    out_dir=EXTERNAL_DATASET_DIR,
+                    notify=lambda m: self.ui_queue.put(("studio_status", (m, "#ffd166"))),
+                )
+                self.ui_queue.put(("ext_dl_done", res))
+            except Exception as exc:
+                self.ui_queue.put(("studio_error", str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _refresh_all_views(self) -> None:
         active_cnt = len(self.config_mgr.active_whistle_commands())
         ok_mark = "✓" if active_cnt >= 10 else "⚠️ <10"
@@ -815,8 +956,9 @@ class FiyuuApp(ctk.CTk):
             return ["Varsayılan Mikrofon"]
         labels = []
         for d in self.devices:
-            star = " (Varsayılan)" if d["is_default"] else ""
-            labels.append(f"[{d['index']}] {d['name']}{star}")
+            star = " ★(Varsayılan)" if d["is_default"] else ""
+            api = f" [{d['hostapi']}]" if d.get("hostapi") else ""
+            labels.append(f"[{d['index']}] {d['name']}{api}{star}")
         return labels
 
     def _refresh_mic_list(self) -> None:
@@ -825,6 +967,21 @@ class FiyuuApp(ctk.CTk):
         self.opt_mic.configure(values=labels)
         self.opt_mic.set(labels[0])
         self._on_mic_changed(labels[0])
+        self._check_windows_mic_async()
+
+    def _check_windows_mic_async(self) -> None:
+        def worker() -> None:
+            st = get_windows_mic_status()
+            self.ui_queue.put(("mic_status", st))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_unmute_mic_clicked(self) -> None:
+        def worker() -> None:
+            st = unmute_windows_mic()
+            self.ui_queue.put(("mic_status", st))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _on_mic_changed(self, selected_label: str) -> None:
         if selected_label.startswith("[") and "]" in selected_label:
@@ -839,6 +996,7 @@ class FiyuuApp(ctk.CTk):
 
     def _select_studio_class(self, cmd_id: str) -> None:
         self.studio_cmd_id = cmd_id
+        self.inspect_sample_cursor = 0
         self._populate_studio_classes()
         self._update_studio_banner()
 
@@ -900,7 +1058,12 @@ class FiyuuApp(ctk.CTk):
                 y = record_fixed_window(duration_sec=dur, sr=sr, device=dev)
                 saved_path = None
                 if save_to_dataset:
-                    saved_path = save_wav_sample(y, cmd_id=target_cmd, sr=sr)
+                    saved_path = save_wav_sample(
+                        y,
+                        cmd_id=target_cmd,
+                        sr=sr,
+                        dataset_dir=self.config_mgr.dataset_dir,
+                    )
 
                 self.ui_queue.put(
                     ("studio_done", (y, sr, saved_path, target_cmd))
@@ -933,23 +1096,33 @@ class FiyuuApp(ctk.CTk):
             self.last_saved_path = saved_path
             self.btn_del_last.configure(state="normal")
             quality_note = ""
-            if not is_bg and wad["rms"] < 0.008:
+            if wad["peak"] < 0.0004:
+                quality_note = (
+                    " 🔇 DİKKAT: Mikrofon SESSİZ (0.0000)! Üstten 'Mikrofon Sessizini Aç' butonuna "
+                    "basın veya Windows mikrofon sesini açın."
+                )
+            elif not is_bg and wad["rms"] < 0.008:
                 quality_note = " ⚠️ (Ses çok kısık! 'Son Kaydı Sil' ile geri alabilirsiniz)"
             self.lbl_studio_status.configure(
                 text=(
                     f"✓ Kaydedildi: {saved_path.name} | Darbe: {num_pulses} | "
                     f"Baskın Frekans: {wad['dominant_freq_hz']:.0f} Hz{quality_note}"
                 ),
-                text_color="#66d9a0" if not quality_note else "#ffb142",
+                text_color="#66d9a0" if not quality_note else "#ff6b6b",
             )
+            if wad["peak"] < 0.0004:
+                self._check_windows_mic_async()
         else:
+            mute_hint = (
+                " 🔇 MİKROFON SESSİZDE! Üstten sesi açın." if wad["peak"] < 0.0004 else ""
+            )
             self.lbl_studio_status.configure(
                 text=(
                     f"🧪 Serbest Deneme (Kaydedilmedi) | Darbe Sayısı: {num_pulses} | "
                     f"Baskın Frekans: {wad['dominant_freq_hz']:.0f} Hz | "
-                    f"Islık Benzerliği: {'Evet ✓' if wad['is_whistle_like'] else 'Hayır'}"
+                    f"Islık Benzerliği: {'Evet ✓' if wad['is_whistle_like'] else 'Hayır'}{mute_hint}"
                 ),
-                text_color="#7ec8ff",
+                text_color="#ff6b6b" if mute_hint else "#7ec8ff",
             )
 
         self._draw_studio_plots(y, sr=sr)
@@ -1052,8 +1225,22 @@ class FiyuuApp(ctk.CTk):
 
         def worker() -> None:
             try:
+                res_base = (
+                    PROJECT_ROOT / "test_tid_results"
+                    if self.dataset_mode == "external_test"
+                    else PROJECT_ROOT
+                )
+                csv_dir = (
+                    PROJECT_ROOT / "DataSetFiyuu_Test"
+                    if self.dataset_mode == "external_test"
+                    else PROJECT_ROOT / "DataSetFiyuu"
+                )
                 rep = train_and_compare_models(
                     config=self.config_mgr,
+                    dataset_dir=self.config_mgr.dataset_dir,
+                    models_dir=self.config_mgr.models_dir,
+                    results_base_dir=res_base,
+                    tid_csv_dir=csv_dir,
                     num_selected_features=k_val,
                     scm_dl_epochs=ep_val,
                     use_augmentation=use_aug,
@@ -1066,13 +1253,18 @@ class FiyuuApp(ctk.CTk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _load_existing_training_report(self) -> None:
-        if REPORT_PATH.exists():
+        rep_path = self.config_mgr.models_dir / "training_report.json"
+        if rep_path.exists():
             try:
-                with REPORT_PATH.open("r", encoding="utf-8") as f:
+                with rep_path.open("r", encoding="utf-8") as f:
                     rep = json.load(f)
                 self._render_training_report(rep)
+                return
             except Exception:
                 pass
+        self.txt_train_results.delete("1.0", "end")
+        self.ax_cm.clear()
+        self.cm_canvas.draw_idle()
 
     def _render_training_report(self, rep: dict[str, Any]) -> None:
         self.txt_train_results.delete("1.0", "end")
@@ -1167,7 +1359,7 @@ class FiyuuApp(ctk.CTk):
     def _on_activate_chosen_model(self) -> None:
         chosen = self.opt_model_choice.get()
         try:
-            set_active_model(chosen)
+            set_active_model(chosen, models_dir=self.config_mgr.models_dir)
             self._refresh_all_views()
             self.lbl_train_status.configure(
                 text=f"✓ Aktif kombinasyon '{chosen}' olarak güncellendi!",
@@ -1328,11 +1520,36 @@ class FiyuuApp(ctk.CTk):
                 elif kind == "studio_done":
                     y, sr, saved_path, cmd_id = payload
                     self._on_studio_record_done(y, sr, saved_path, cmd_id)
+                elif kind == "mic_status":
+                    if payload.get("supported"):
+                        vol = payload.get("volume_pct", 0.0)
+                        if payload.get("muted") or vol < 1.0:
+                            self.lbl_mic_state.configure(
+                                text=f"🔇 Windows Mikrofonu SESSİZDE! (%{vol:.0f})",
+                                text_color="#ff6b6b",
+                            )
+                            self.btn_unmute_mic.pack(side="left", padx=4, pady=8)
+                        else:
+                            self.lbl_mic_state.configure(
+                                text=f"🎤 Mikrofon Açık (%{vol:.0f})",
+                                text_color="#66d9a0",
+                            )
+                            self.btn_unmute_mic.pack_forget()
+                    else:
+                        self.lbl_mic_state.configure(text="")
+                elif kind == "ext_dl_done":
+                    self.btn_inspect_sample.configure(state="normal")
+                    self._refresh_all_views()
+                    self.lbl_studio_status.configure(
+                        text=f"✓ Web test veri seti indirildi ({payload['total_wavs']} WAV)! 'Örnek İncele & Dinle' ile dinleyebilirsiniz.",
+                        text_color="#66d9a0",
+                    )
                 elif kind == "studio_error":
                     self.is_recording_busy = False
                     self.serial_recording_active = False
                     self.btn_rec_once.configure(state="normal")
                     self.btn_rec_dry.configure(state="normal")
+                    self.btn_inspect_sample.configure(state="normal")
                     messagebox.showerror("Kayıt Hatası", str(payload))
                 elif kind == "train_progress":
                     self.lbl_train_status.configure(

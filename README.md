@@ -50,6 +50,22 @@ Hocanızın `TID-main` komut satırı akışıyla birebir aynı biçimde (`k` se
 
 ---
 
+## 🌐 Hazır Web Test Veri Setleri Entegrasyonu (MLEnd + FSD50K + ESC-50/Nonspeech7k)
+
+Kendi ıslık veri setinizi kaydetmeden önce gerçek insan ıslıkları ve arka plan seslerini dinleyip spektrogram/$f_0$ eğrilerini incelemek ve `TID × SCM-DL` boru hattını test etmek için 3 açık kaynak entegre edilmiştir (`external_test_dataset/`, kişisel `dataset/` klasörünüzden tamamen izoledir):
+
+1. **MLEnd Hums and Whistles (QMUL)**: Yalnızca `Whistle` etiketli 8 farklı insan ıslığı melodisi sınıfı (`Potter`, `StarWars`, `Panther`, `Rain`, `Hakuna`, `Mamma`, `Showman`, `Frozen`).
+2. **FSD50K (`arka_plan` - Zenodo 4060432)**: Çok parçalı arşivden tüm 6 GB indirilmeden `HTTP Range` ile çekilen konuşma, klavye, yazma ve nefes klipleri.
+3. **ESC-50 & Nonspeech7k (`arka_plan` - GitHub & Zenodo 6967442)**: Klavye, mouse tıklaması, nefes, öksürük ve gülme sesleri.
+
+- **Arayüzden Kullanım**: Üst çubuktaki **`🌐 Web Test Veri Seti (MLEnd+FSD50K+ESC50)`** moduna geçip **2. Sekmede `📂 Örnek İncele & Dinle`** butonuyla gerçek ıslıkları dinleyebilir, **3. Sekmeden** 45'li `TID × SCM-DL` eğitimini test veri seti üzerinde çalıştırabilirsiniz.
+- **Terminalden İndirme / Yenileme**:
+  ```powershell
+  .\.venv\Scripts\python.exe scripts\fetch_external_test_datasets.py
+  ```
+
+---
+
 ## 📊 Ders Raporu Notebook'u
 
 ```powershell
