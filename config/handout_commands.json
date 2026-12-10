@@ -1,0 +1,88 @@
+{
+  "settings": {
+    "sample_rate": 22050,
+    "record_duration_sec": 2.0,
+    "confidence_threshold": 0.55,
+    "cooldown_sec": 1.2,
+    "target_samples_per_class": 20
+  },
+  "commands": [
+    {
+      "id": "C1_volume_up",
+      "name": "C1: Ses Aç (Volume Up)",
+      "whistle_hint": "Yükselen tek ıslık (↗)",
+      "action": "volume_up",
+      "is_background": false
+    },
+    {
+      "id": "C2_volume_down",
+      "name": "C2: Ses Kıs (Volume Down)",
+      "whistle_hint": "Alçalan tek ıslık (↘)",
+      "action": "volume_down",
+      "is_background": false
+    },
+    {
+      "id": "C3_play_pause",
+      "name": "C3: Oynat / Duraklat (Play / Pause)",
+      "whistle_hint": "İki kısa kesik ıslık (• •)",
+      "action": "media_play_pause",
+      "is_background": false
+    },
+    {
+      "id": "C4_next",
+      "name": "C4: Sonraki (Next)",
+      "whistle_hint": "Kısa + Yükselen ıslık (• ↗)",
+      "action": "media_next",
+      "is_background": false
+    },
+    {
+      "id": "C5_previous",
+      "name": "C5: Önceki (Previous)",
+      "whistle_hint": "Alçalan + Kısa ıslık (↘ •)",
+      "action": "media_prev",
+      "is_background": false
+    },
+    {
+      "id": "C6_scroll_up",
+      "name": "C6: Yukarı Kaydır (Scroll Up)",
+      "whistle_hint": "Vadi ıslık (↘↗)",
+      "action": "scroll_up",
+      "is_background": false
+    },
+    {
+      "id": "C7_scroll_down",
+      "name": "C7: Aşağı Kaydır (Scroll Down)",
+      "whistle_hint": "Tepe ıslık (↗↘)",
+      "action": "scroll_down",
+      "is_background": false
+    },
+    {
+      "id": "C8_left",
+      "name": "C8: Sol (Left)",
+      "whistle_hint": "Yüksek-Alçak iki kesik ıslık",
+      "action": "arrow_left",
+      "is_background": false
+    },
+    {
+      "id": "C9_right",
+      "name": "C9: Sağ (Right)",
+      "whistle_hint": "Alçak-Yüksek iki kesik ıslık",
+      "action": "arrow_right",
+      "is_background": false
+    },
+    {
+      "id": "C10_enter_select",
+      "name": "C10: Enter / Seç (Enter / Select)",
+      "whistle_hint": "Üç kısa kesik ıslık (• • •)",
+      "action": "enter_select",
+      "is_background": false
+    },
+    {
+      "id": "arka_plan",
+      "name": "Arka Plan / Gürültü",
+      "whistle_hint": "Konuşma, klavye/mouse, nefes, ortam sesi",
+      "action": "none",
+      "is_background": true
+    }
+  ]
+}

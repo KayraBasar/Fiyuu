@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -16,12 +17,19 @@ import joblib
 import numpy as np
 import pandas as pd
 import soundfile as sf
-from sklearn.metrics import accuracy_score, classification_report, f1_score
-from sklearn.model_selection import train_test_split
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    f1_score,
+    precision_score,
+    recall_score,
+)
+from sklearn.model_selection import LeaveOneGroupOut, train_test_split
 
 from src.config_manager import DATASET_DIR, MODELS_DIR, PROJECT_ROOT, ConfigManager
 from src.ml.features import (
     FEATURE_NAMES,
+    PATTERN_FEATURE_NAMES,
     augment_training_audio,
     extract_feature_dict,
     fix_audio_length,
@@ -51,6 +59,19 @@ REPORT_PATH = MODELS_DIR / "training_report.json"
 FEATURES_CSV_PATH = DATASET_DIR / "features_dataset.csv"
 TID_DATASET_DIR = PROJECT_ROOT / "DataSetFiyuu"
 
+_PARTICIPANT_RE = re.compile(
+    r"^(?P<pid>(?:[psu]\d+|user[_-]?\d+|participant[_-]?\d+))_",
+    re.IGNORECASE,
+)
+
+
+def infer_participant_id(wav_path: Path) -> str:
+    """Dosya adından katılımcı kimliğini çıkarır (örn. `P01_...` -> `P01`, yoksa `P01`)."""
+    m = _PARTICIPANT_RE.match(wav_path.stem)
+    if m:
+        return m.group("pid").upper().replace("-", "").replace("_", "")
+    return "P01"
+
 
 def scan_wav_records(
     config: ConfigManager,
@@ -69,9 +90,73 @@ def scan_wav_records(
                     "label": cmd["id"],
                     "command_name": cmd["name"],
                     "is_background": bool(cmd.get("is_background", False)),
+                    "participant_id": infer_participant_id(wav_path),
                 }
             )
     return records
+
+
+def load_wav_fixed(wav_path: Path, sr: int = 22050, duration_sec: float = 2.0) -> np.ndarray:
+    """WAV dosyasını mono float32 formatında okur ve sabit uzunluğa hizalar."""
+    y_audio, file_sr = sf.read(str(wav_path), dtype="float32")
+    if y_audio.ndim > 1:
+        y_audio = np.mean(y_audio, axis=1)
+    if file_sr != sr:
+        import librosa
+
+        y_audio = librosa.resample(y_audio, orig_sr=file_sr, target_sr=sr)
+    return fix_audio_length(y_audio, sr=sr, duration_sec=duration_sec)
+
+
+def extract_features_for_split(
+    split_df: pd.DataFrame,
+    active_features: list[str],
+    sr: int,
+    duration_sec: float,
+    split_name: str,
+    use_augmentation: bool = False,
+    rng: np.random.Generator | None = None,
+) -> tuple[np.ndarray, np.ndarray, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Bir veri bölümü (`train` veya `test`) için öznitelik matrisi ve CSV satırları üretir."""
+    X_rows: list[list[float]] = []
+    y_rows: list[int] = []
+    raw_csv_rows: list[dict[str, Any]] = []
+    tid_rows: list[dict[str, Any]] = []
+
+    for _, row in split_df.iterrows():
+        wav_path: Path = row["file_path"]
+        y_audio = load_wav_fixed(wav_path, sr=sr, duration_sec=duration_sec)
+        feat_dict = extract_feature_dict(y_audio, sr=sr, duration_sec=duration_sec)
+        b_id = int(row["branch_id"])
+
+        X_rows.append([feat_dict[f] for f in active_features])
+        y_rows.append(b_id)
+
+        raw_csv_rows.append(
+            {
+                "file_name": wav_path.name,
+                "participant_id": row["participant_id"],
+                "label": row["label"],
+                "command_name": row["command_name"],
+                "Branch": b_id,
+                "split": split_name,
+                **feat_dict,
+            }
+        )
+        tid_rows.append({**{f: feat_dict[f] for f in active_features}, "Branch": b_id})
+
+        if use_augmentation:
+            for aug_audio in augment_training_audio(y_audio, sr=sr, rng=rng):
+                aug_dict = extract_feature_dict(aug_audio, sr=sr, duration_sec=duration_sec)
+                X_rows.append([aug_dict[f] for f in active_features])
+                y_rows.append(b_id)
+
+    return (
+        np.asarray(X_rows, dtype=np.float32),
+        np.asarray(y_rows, dtype=np.int32),
+        raw_csv_rows,
+        tid_rows,
+    )
 
 
 def run_tid_feature_selection(
@@ -151,214 +236,42 @@ def _write_tid_feature_stats(
     return shared_list, union_list
 
 
-def train_and_compare_models(
-    config: ConfigManager | None = None,
-    dataset_dir: Path = DATASET_DIR,
-    models_dir: Path = MODELS_DIR,
-    results_base_dir: Path = PROJECT_ROOT,
-    tid_csv_dir: Path = TID_DATASET_DIR,
-    num_selected_features: int = 12,
+def evaluate_tid_classifiers_on_split(
+    X_train_norm: np.ndarray,
+    y_train: np.ndarray,
+    X_test_norm: np.ndarray,
+    y_test: np.ndarray,
+    selected_features: dict[str, list[int]],
+    active_features: list[str],
+    labels_ordered: list[str],
+    k: int,
     scm_dl_epochs: int = 120,
-    boruta_max_iter: int = 45,
-    test_size: float = 0.20,
-    use_augmentation: bool = True,
-    progress_cb: Callable[[str], None] | None = None,
-) -> dict[str, Any]:
-    """Fiyuu ses kayıtlarını TID formatına dönüştürür ve 9 Seçici × 5 Sınıflandırıcı (SCM-DL dahil) eğitir."""
-
-    def notify(msg: str) -> None:
-        if progress_cb is not None:
-            progress_cb(msg)
-
-    if config is None:
-        config = ConfigManager()
-
-    k = int(num_selected_features)
-    if k < 3 or k > len(FEATURE_NAMES):
-        raise ValueError(
-            f"Seçilecek öznitelik sayısı (k) SCM_DL 3-dal mimarisi için 3 ile {len(FEATURE_NAMES)} arasında olmalıdır."
-        )
-
-    set_seed(SEED)
-    sr = int(config.settings.get("sample_rate", 22050))
-    duration_sec = float(config.settings.get("record_duration_sec", 2.0))
-
-    notify("Veri seti klasörleri taranıyor...")
-    records = scan_wav_records(config, dataset_dir=dataset_dir)
-    if not records:
-        raise ValueError(
-            "Veri setinde henüz hiç .wav kaydı bulunamadı. Önce Kayıt Stüdyosu'ndan kayıt alın."
-        )
-
-    df_meta = pd.DataFrame(records)
-    class_counts = df_meta["label"].value_counts()
-    valid_classes = class_counts[class_counts >= 4].index.tolist()
-    if len(valid_classes) < 2:
-        raise ValueError(
-            "Eğitim ve test ayrımı için en az 2 farklı sınıfta en az 4'er .wav kaydı bulunmalıdır."
-        )
-
-    labels_ordered = [c["id"] for c in config.commands if c["id"] in valid_classes]
-    label_to_int = {lbl: idx for idx, lbl in enumerate(labels_ordered)}
+    confusions_dir: str | None = None,
+    results_file: str | None = None,
+    scm_weights_dir: Path | None = None,
+    scaler: Any = None,
+    sr: int = 22050,
+    duration_sec: float = 2.0,
+    save_artifacts: bool = True,
+    notify: Callable[[str], None] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, list[float]]]:
+    """5 TID sınıflandırıcısını (`RFC, ETC, SVC, DTC, SCM_DL`) verilen 9 seçici kümesinde eğitir."""
     num_classes = len(labels_ordered)
-
-    df_valid = df_meta[df_meta["label"].isin(valid_classes)].copy()
-    df_valid["branch_id"] = df_valid["label"].map(label_to_int)
-    df_valid = df_valid.reset_index(drop=True)
-
-    # KATI KURAL: Ölçekleme, öznitelik seçimi ve veri çoğaltmadan ÖNCE Train/Test bölünmesi!
-    train_df, test_df = train_test_split(
-        df_valid,
-        test_size=test_size,
-        stratify=df_valid["branch_id"],
-        random_state=SEED,
-    )
-    train_df = train_df.reset_index(drop=True)
-    test_df = test_df.reset_index(drop=True)
-
-    rng = np.random.default_rng(SEED)
-    raw_csv_rows: list[dict[str, Any]] = []
-    tid_all_rows: list[dict[str, Any]] = []
-    X_train_list: list[list[float]] = []
-    y_train_list: list[int] = []
-
-    notify(f"Eğitim seslerinden 85 akustik öznitelik çıkarılıyor ({len(train_df)} ham kayıt)...")
-    for _, row in train_df.iterrows():
-        wav_path: Path = row["file_path"]
-        y_audio, file_sr = sf.read(str(wav_path), dtype="float32")
-        if y_audio.ndim > 1:
-            y_audio = np.mean(y_audio, axis=1)
-        if file_sr != sr:
-            import librosa
-
-            y_audio = librosa.resample(y_audio, orig_sr=file_sr, target_sr=sr)
-        y_audio = fix_audio_length(y_audio, sr=sr, duration_sec=duration_sec)
-
-        feat_dict = extract_feature_dict(y_audio, sr=sr, duration_sec=duration_sec)
-        b_id = int(row["branch_id"])
-        X_train_list.append([feat_dict[f] for f in FEATURE_NAMES])
-        y_train_list.append(b_id)
-
-        raw_csv_rows.append(
-            {
-                "file_name": wav_path.name,
-                "label": row["label"],
-                "command_name": row["command_name"],
-                "Branch": b_id,
-                "split": "train",
-                **feat_dict,
-            }
-        )
-        tid_all_rows.append({**feat_dict, "Branch": b_id})
-
-        if use_augmentation:
-            for aug_audio in augment_training_audio(y_audio, sr=sr, rng=rng):
-                aug_dict = extract_feature_dict(aug_audio, sr=sr, duration_sec=duration_sec)
-                X_train_list.append([aug_dict[f] for f in FEATURE_NAMES])
-                y_train_list.append(b_id)
-
-    X_test_list: list[list[float]] = []
-    y_test_list: list[int] = []
-
-    notify(f"Test seslerinden öznitelikler çıkarılıyor ({len(test_df)} kayıt)...")
-    for _, row in test_df.iterrows():
-        wav_path = row["file_path"]
-        y_audio, file_sr = sf.read(str(wav_path), dtype="float32")
-        if y_audio.ndim > 1:
-            y_audio = np.mean(y_audio, axis=1)
-        if file_sr != sr:
-            import librosa
-
-            y_audio = librosa.resample(y_audio, orig_sr=file_sr, target_sr=sr)
-        y_audio = fix_audio_length(y_audio, sr=sr, duration_sec=duration_sec)
-
-        feat_dict = extract_feature_dict(y_audio, sr=sr, duration_sec=duration_sec)
-        b_id = int(row["branch_id"])
-        X_test_list.append([feat_dict[f] for f in FEATURE_NAMES])
-        y_test_list.append(b_id)
-
-        raw_csv_rows.append(
-            {
-                "file_name": wav_path.name,
-                "label": row["label"],
-                "command_name": row["command_name"],
-                "Branch": b_id,
-                "split": "test",
-                **feat_dict,
-            }
-        )
-        tid_all_rows.append({**feat_dict, "Branch": b_id})
-
-    dataset_dir.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(raw_csv_rows).to_csv(dataset_dir / "features_dataset.csv", index=False)
-
-    # TID-main uyumlu CSV dosyalarını kaydet (Branch hedef sütunu ile)
-    timestamp = get_timestamp()
-    tid_csv_dir.mkdir(parents=True, exist_ok=True)
-    tid_columns = FEATURE_NAMES + ["Branch"]
-    pd.DataFrame(tid_all_rows)[tid_columns].to_csv(
-        tid_csv_dir / "FiyuuWhistle_TID.csv", index=False
-    )
-
-    X_train = np.asarray(X_train_list, dtype=np.float32)
-    y_train = np.asarray(y_train_list, dtype=np.int32)
-    X_test = np.asarray(X_test_list, dtype=np.float32)
-    y_test = np.asarray(y_test_list, dtype=np.int32)
-
-    save_splits(
-        X_train, X_test, y_train, y_test, tid_columns, str(tid_csv_dir), timestamp
-    )
-    with (tid_csv_dir / "label_mapping.json").open("w", encoding="utf-8") as f:
-        json.dump(
-            {"idx_to_label": labels_ordered, "label_to_idx": label_to_int},
-            f,
-            ensure_ascii=False,
-            indent=2,
-        )
-
-    # TID sonuç klasörlerini oluştur (`Results_<k>/...`)
-    results_path, figures_dir, confusions_dir, results_file = create_results_dirs(
-        k, timestamp, base_dir=str(results_base_dir)
-    )
-
-    # TID MinMaxScaler normalizasyonu (yalnızca X_train üzerinde fit edilir!)
-    X_train_norm, scaler = normalize_features(X_train)
-    X_test_norm = np.clip(scaler.transform(X_test), 0.0, 1.0).astype(np.float32)
-    X_train_norm = X_train_norm.astype(np.float32)
-
-    # 9 TID Öznitelik Seçme Yöntemini Çalıştır
-    selected_features = run_tid_feature_selection(
-        X_train_norm,
-        y_train,
-        FEATURE_NAMES,
-        k=k,
-        figures_dir=figures_dir,
-        boruta_max_iter=boruta_max_iter,
-        notify=notify,
-    )
-    shared_feats, union_feats = _write_tid_feature_stats(
-        selected_features, FEATURE_NAMES, results_file
-    )
-
-    # 5 TID Sınıflandırıcısını (RFC, ETC, SVC, DTC, SCM_DL) 9 Seçici üzerinde eğit
+    int_labels_all = list(range(num_classes))
     classifier_names = ["RFC", "ETC", "SVC", "DTC", "SCM_DL"]
     result_matrix: dict[str, list[float]] = {c: [] for c in classifier_names}
     combo_entries: list[dict[str, Any]] = []
     registry_combos: dict[str, dict[str, Any]] = {}
 
-    models_dir.mkdir(parents=True, exist_ok=True)
-    scm_weights_dir = models_dir / "scm_dl_weights"
-    scm_weights_dir.mkdir(parents=True, exist_ok=True)
-
-    with open(results_file, "a", encoding="utf-8") as f:
-        f.write("Classifier:        FeatureSelector:      Accuracy:\n")
-
-    int_labels_all = list(range(num_classes))
+    if results_file:
+        with open(results_file, "a", encoding="utf-8") as f:
+            f.write("Classifier:        FeatureSelector:      Accuracy:\n")
 
     for clf_name in classifier_names:
         for method_name, feat_indices in selected_features.items():
             combo_id = f"{clf_name} | {method_name}"
-            notify(f"TID Eğitiliyor: {combo_id} (k={k})...")
+            if notify:
+                notify(f"TID Eğitiliyor: {combo_id} (k={k})...")
 
             X_tr_sub = X_train_norm[:, feat_indices]
             X_te_sub = X_test_norm[:, feat_indices]
@@ -381,9 +294,12 @@ def train_and_compare_models(
                 inf_ms = ((time.perf_counter() - t_inf) * 1000.0) / max(1, len(X_te_sub))
                 y_pred_int = np.argmax(y_prob, axis=1).astype(np.int32)
 
-                keras_path = scm_weights_dir / f"SCM_DL_{method_name}.keras"
-                dl_model.model.save(str(keras_path))
-                stored_model_ref: Any = str(keras_path)
+                stored_model_ref: Any = None
+                if save_artifacts and scm_weights_dir is not None:
+                    scm_weights_dir.mkdir(parents=True, exist_ok=True)
+                    keras_path = scm_weights_dir / f"SCM_DL_{method_name}.keras"
+                    dl_model.model.save(str(keras_path))
+                    stored_model_ref = str(keras_path)
             else:
                 fresh_map = dict((n, m) for m, n in get_sklearn_classifiers())
                 sk_model = fresh_map[clf_name]
@@ -395,16 +311,23 @@ def train_and_compare_models(
                 inf_ms = ((time.perf_counter() - t_inf) * 1000.0) / max(1, len(X_te_sub))
                 stored_model_ref = sk_model
 
-            cm = confusion_analysis(
-                y_test,
-                y_pred_int,
-                f"{clf_name}_{method_name}",
-                confusions_dir,
-                is_dl_model=False,
-                labels=int_labels_all,
-            )
+            if save_artifacts and confusions_dir is not None:
+                cm = confusion_analysis(
+                    y_test,
+                    y_pred_int,
+                    f"{clf_name}_{method_name}",
+                    confusions_dir,
+                    is_dl_model=False,
+                    labels=int_labels_all,
+                )
+            else:
+                from sklearn.metrics import confusion_matrix
+
+                cm = confusion_matrix(y_test, y_pred_int, labels=int_labels_all)
 
             acc = float(accuracy_score(y_test, y_pred_int))
+            prec_mac = float(precision_score(y_test, y_pred_int, average="macro", zero_division=0))
+            rec_mac = float(recall_score(y_test, y_pred_int, average="macro", zero_division=0))
             f1_mac = float(f1_score(y_test, y_pred_int, average="macro", zero_division=0))
             f1_w = float(f1_score(y_test, y_pred_int, average="weighted", zero_division=0))
             cls_rep = classification_report(
@@ -417,12 +340,14 @@ def train_and_compare_models(
             )
 
             result_matrix[clf_name].append(acc)
-            with open(results_file, "a", encoding="utf-8") as f:
-                f.write(
-                    f"Classifier: {clf_name}  FeatureSelector: {method_name},  Accuracy: {acc:.4f}\n"
-                )
+            if results_file:
+                with open(results_file, "a", encoding="utf-8") as f:
+                    f.write(
+                        f"Classifier: {clf_name}  FeatureSelector: {method_name},  "
+                        f"Accuracy: {acc:.4f}, Macro-F1: {f1_mac:.4f}\n"
+                    )
 
-            sel_names = [FEATURE_NAMES[i] for i in feat_indices]
+            sel_names = [active_features[i] for i in feat_indices]
             entry = {
                 "model_name": combo_id,
                 "classifier": clf_name,
@@ -435,6 +360,8 @@ def train_and_compare_models(
                 "cv_f1_macro_mean": f1_mac,
                 "cv_f1_macro_std": 0.0,
                 "test_accuracy": acc,
+                "test_precision_macro": prec_mac,
+                "test_recall_macro": rec_mac,
                 "test_f1_macro": f1_mac,
                 "test_f1_weighted": f1_w,
                 "train_time_sec": round(train_sec, 4),
@@ -444,30 +371,198 @@ def train_and_compare_models(
             }
             combo_entries.append(entry)
 
-            registry_combos[combo_id] = {
-                "model_name": combo_id,
-                "classifier": clf_name,
-                "feature_selector": method_name,
-                "model_type": "scm_dl" if is_dl else "sklearn",
-                "keras_model_path": stored_model_ref if is_dl else None,
-                "sklearn_model": None if is_dl else stored_model_ref,
-                "scaler": scaler,
-                "feature_names": FEATURE_NAMES,
-                "selected_indices": feat_indices,
-                "selected_feature_names": sel_names,
-                "classes": labels_ordered,
-                "sample_rate": sr,
-                "duration_sec": duration_sec,
-                "metrics": entry,
-            }
+            if save_artifacts:
+                registry_combos[combo_id] = {
+                    "model_name": combo_id,
+                    "classifier": clf_name,
+                    "feature_selector": method_name,
+                    "model_type": "scm_dl" if is_dl else "sklearn",
+                    "keras_model_path": stored_model_ref if is_dl else None,
+                    "sklearn_model": None if is_dl else stored_model_ref,
+                    "scaler": scaler,
+                    "feature_names": active_features,
+                    "selected_indices": feat_indices,
+                    "selected_feature_names": sel_names,
+                    "classes": labels_ordered,
+                    "sample_rate": sr,
+                    "duration_sec": duration_sec,
+                    "metrics": entry,
+                }
 
-    # TID-main özet CSV dosyasını kaydet (`ResultDF_<k>_Features_<timestamp>.csv`)
+    return combo_entries, registry_combos, result_matrix
+
+
+def prepare_valid_dataframe(
+    config: ConfigManager,
+    dataset_dir: Path,
+) -> tuple[pd.DataFrame, list[str], dict[str, int]]:
+    """Geçerli sınıfları (>=4 örnek) ve `branch_id` kodlamasını döndürür."""
+    records = scan_wav_records(config, dataset_dir=dataset_dir)
+    if not records:
+        raise ValueError(
+            "Veri setinde henüz hiç .wav kaydı bulunamadı. Önce Kayıt Stüdyosu'ndan kayıt alın."
+        )
+
+    df_meta = pd.DataFrame(records)
+    class_counts = df_meta["label"].value_counts()
+    valid_classes = class_counts[class_counts >= 4].index.tolist()
+    if len(valid_classes) < 2:
+        raise ValueError(
+            "Eğitim ve test ayrımı için en az 2 farklı sınıfta en az 4'er .wav kaydı bulunmalıdır."
+        )
+
+    labels_ordered = [c["id"] for c in config.commands if c["id"] in valid_classes]
+    label_to_int = {lbl: idx for idx, lbl in enumerate(labels_ordered)}
+
+    df_valid = df_meta[df_meta["label"].isin(valid_classes)].copy()
+    df_valid["branch_id"] = df_valid["label"].map(label_to_int)
+    df_valid = df_valid.reset_index(drop=True)
+    return df_valid, labels_ordered, label_to_int
+
+
+def train_and_compare_models(
+    config: ConfigManager | None = None,
+    dataset_dir: Path = DATASET_DIR,
+    models_dir: Path = MODELS_DIR,
+    results_base_dir: Path = PROJECT_ROOT,
+    tid_csv_dir: Path = TID_DATASET_DIR,
+    num_selected_features: int = 12,
+    scm_dl_epochs: int = 120,
+    boruta_max_iter: int = 45,
+    test_size: float = 0.20,
+    use_augmentation: bool = True,
+    pitch_invariant_only: bool = True,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Experiment A (Mixed-User): 9 Seçici × 5 Sınıflandırıcı (SCM-DL dahil) eğitir."""
+
+    def notify(msg: str) -> None:
+        if progress_cb is not None:
+            progress_cb(msg)
+
+    if config is None:
+        config = ConfigManager()
+
+    active_features = PATTERN_FEATURE_NAMES if pitch_invariant_only else FEATURE_NAMES
+    k = int(num_selected_features)
+    if k < 3 or k > len(active_features):
+        raise ValueError(
+            f"Seçilecek öznitelik sayısı (k) SCM_DL 3-dal mimarisi için 3 ile {len(active_features)} arasında olmalıdır."
+        )
+
+    set_seed(SEED)
+    sr = int(config.settings.get("sample_rate", 22050))
+    duration_sec = float(config.settings.get("record_duration_sec", 2.0))
+
+    notify("Veri seti klasörleri taranıyor...")
+    df_valid, labels_ordered, label_to_int = prepare_valid_dataframe(config, dataset_dir)
+    num_classes = len(labels_ordered)
+
+    # KATI KURAL: Ölçekleme, öznitelik seçimi ve veri çoğaltmadan ÖNCE Train/Test bölünmesi!
+    train_df, test_df = train_test_split(
+        df_valid,
+        test_size=test_size,
+        stratify=df_valid["branch_id"],
+        random_state=SEED,
+    )
+    train_df = train_df.reset_index(drop=True)
+    test_df = test_df.reset_index(drop=True)
+
+    rng = np.random.default_rng(SEED)
+    mode_tag = "Frekans-Bağımsız Desen" if pitch_invariant_only else "Tam Akustik"
+    notify(
+        f"Eğitim seslerinden {len(active_features)} ({mode_tag}) öznitelik çıkarılıyor ({len(train_df)} ham kayıt)..."
+    )
+    X_train, y_train, raw_train_rows, tid_train_rows = extract_features_for_split(
+        train_df,
+        active_features,
+        sr=sr,
+        duration_sec=duration_sec,
+        split_name="train",
+        use_augmentation=use_augmentation,
+        rng=rng,
+    )
+
+    notify(f"Test seslerinden öznitelikler çıkarılıyor ({len(test_df)} kayıt)...")
+    X_test, y_test, raw_test_rows, tid_test_rows = extract_features_for_split(
+        test_df,
+        active_features,
+        sr=sr,
+        duration_sec=duration_sec,
+        split_name="test",
+        use_augmentation=False,
+        rng=None,
+    )
+
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(raw_train_rows + raw_test_rows).to_csv(
+        dataset_dir / "features_dataset.csv", index=False
+    )
+
+    timestamp = get_timestamp()
+    tid_csv_dir.mkdir(parents=True, exist_ok=True)
+    tid_columns = active_features + ["Branch"]
+    pd.DataFrame(tid_train_rows + tid_test_rows)[tid_columns].to_csv(
+        tid_csv_dir / "FiyuuWhistle_TID.csv", index=False
+    )
+
+    save_splits(X_train, X_test, y_train, y_test, tid_columns, str(tid_csv_dir), timestamp)
+    with (tid_csv_dir / "label_mapping.json").open("w", encoding="utf-8") as f:
+        json.dump(
+            {"idx_to_label": labels_ordered, "label_to_idx": label_to_int},
+            f,
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    results_path, figures_dir, confusions_dir, results_file = create_results_dirs(
+        k, timestamp, base_dir=str(results_base_dir)
+    )
+
+    # TID MinMaxScaler normalizasyonu (yalnızca X_train üzerinde fit edilir!)
+    X_train_norm, scaler = normalize_features(X_train)
+    X_test_norm = np.clip(scaler.transform(X_test), 0.0, 1.0).astype(np.float32)
+    X_train_norm = X_train_norm.astype(np.float32)
+
+    selected_features = run_tid_feature_selection(
+        X_train_norm,
+        y_train,
+        active_features,
+        k=k,
+        figures_dir=figures_dir,
+        boruta_max_iter=boruta_max_iter,
+        notify=notify,
+    )
+    shared_feats, union_feats = _write_tid_feature_stats(
+        selected_features, active_features, results_file
+    )
+
+    models_dir.mkdir(parents=True, exist_ok=True)
+    combo_entries, registry_combos, result_matrix = evaluate_tid_classifiers_on_split(
+        X_train_norm=X_train_norm,
+        y_train=y_train,
+        X_test_norm=X_test_norm,
+        y_test=y_test,
+        selected_features=selected_features,
+        active_features=active_features,
+        labels_ordered=labels_ordered,
+        k=k,
+        scm_dl_epochs=scm_dl_epochs,
+        confusions_dir=confusions_dir,
+        results_file=results_file,
+        scm_weights_dir=models_dir / "scm_dl_weights",
+        scaler=scaler,
+        sr=sr,
+        duration_sec=duration_sec,
+        save_artifacts=True,
+        notify=notify,
+    )
+
     result_df = pd.DataFrame(result_matrix)
     result_df.insert(0, "FeatureSelector", list(selected_features.keys()), True)
     summary_csv_path = Path(results_path) / f"ResultDF_{k}_Features_{timestamp}.csv"
     result_df.to_csv(summary_csv_path, sep=";", index=False)
 
-    # En iyi kombinasyonu seç (eşitlikte hocanın SCM_DL modeline öncelik ver!)
     combo_entries_sorted = sorted(
         combo_entries,
         key=lambda r: (
@@ -485,6 +580,10 @@ def train_and_compare_models(
 
     report = {
         "pipeline": "TID_SCM_DL",
+        "experiment": "Experiment_A_Mixed_User",
+        "pitch_invariant_only": pitch_invariant_only,
+        "num_total_features": len(active_features),
+        "active_feature_names": active_features,
         "timestamp": timestamp,
         "results_dir": str(results_path),
         "summary_csv": str(summary_csv_path),
@@ -495,7 +594,7 @@ def train_and_compare_models(
         "shared_feature_indices": shared_feats,
         "union_feature_indices": union_feats,
         "selected_features_by_method": {
-            m: [FEATURE_NAMES[i] for i in idxs] for m, idxs in selected_features.items()
+            m: [active_features[i] for i in idxs] for m, idxs in selected_features.items()
         },
         "num_classes": num_classes,
         "classes": labels_ordered,
@@ -509,6 +608,156 @@ def train_and_compare_models(
         json.dump(report, f, ensure_ascii=False, indent=2)
 
     notify(f"TID Eğitimi tamamlandı! En iyi kombinasyon: {best_combo_name}")
+    return report
+
+
+def run_experiment_b_unseen_user(
+    config: ConfigManager | None = None,
+    dataset_dir: Path = DATASET_DIR,
+    results_base_dir: Path = PROJECT_ROOT,
+    num_selected_features: int = 12,
+    scm_dl_epochs: int = 120,
+    boruta_max_iter: int = 45,
+    use_augmentation: bool = True,
+    pitch_invariant_only: bool = True,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Experiment B (Yönerge 11.2): Katılımcı bazlı ayrık (Unseen-User) değerlendirme yapar.
+
+    Test katılımcısına ait tüm kayıtlar eğitimden, ölçeklemeden ve öznitelik seçiminden
+    tamamen dışlanır (`LeaveOneGroupOut` / `GroupKFold`).
+    """
+
+    def notify(msg: str) -> None:
+        if progress_cb is not None:
+            progress_cb(msg)
+
+    if config is None:
+        config = ConfigManager()
+
+    set_seed(SEED)
+    sr = int(config.settings.get("sample_rate", 22050))
+    duration_sec = float(config.settings.get("record_duration_sec", 2.0))
+    active_features = PATTERN_FEATURE_NAMES if pitch_invariant_only else FEATURE_NAMES
+    k = int(num_selected_features)
+
+    df_valid, labels_ordered, _ = prepare_valid_dataframe(config, dataset_dir)
+    participants = sorted(df_valid["participant_id"].unique().tolist())
+
+    if len(participants) < 2:
+        msg = (
+            "Experiment B (Unseen-User) için en az 2 farklı katılımcı (ör. P01_*, P02_*) "
+            "kaydı gereklidir; şu an tek katılımcı bulundu."
+        )
+        notify(msg)
+        return {
+            "status": "skipped_single_participant",
+            "experiment": "Experiment_B_Unseen_User",
+            "num_participants": len(participants),
+            "participants": participants,
+            "message": msg,
+        }
+
+    logo = LeaveOneGroupOut()
+    groups = df_valid["participant_id"].to_numpy()
+    # Katılımcı sayısı 5'ten büyükse en fazla 5 fold çalıştır
+    folds = list(logo.split(df_valid, df_valid["branch_id"], groups))[:5]
+    rng = np.random.default_rng(SEED)
+    timestamp = get_timestamp()
+    out_dir = results_base_dir / f"Results_ExpB_{k}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fig_dir = str(out_dir / f"Figures_{timestamp}")
+
+    per_fold_summaries: list[dict[str, Any]] = []
+    agg_scores: dict[str, list[dict[str, float]]] = {}
+
+    for fold_idx, (tr_idx, te_idx) in enumerate(folds, start=1):
+        train_df = df_valid.iloc[tr_idx].reset_index(drop=True)
+        test_df = df_valid.iloc[te_idx].reset_index(drop=True)
+        held_out_pid = str(test_df["participant_id"].iloc[0])
+        notify(
+            f"[Exp B Fold {fold_idx}/{len(folds)}] Dışlanan katılımcı: {held_out_pid} ({len(test_df)} kayıt)..."
+        )
+
+        X_train, y_train, _, _ = extract_features_for_split(
+            train_df, active_features, sr, duration_sec, "train", use_augmentation, rng
+        )
+        X_test, y_test, _, _ = extract_features_for_split(
+            test_df, active_features, sr, duration_sec, "test", False, None
+        )
+
+        X_train_norm, scaler = normalize_features(X_train)
+        X_test_norm = np.clip(scaler.transform(X_test), 0.0, 1.0).astype(np.float32)
+
+        selected_features = run_tid_feature_selection(
+            X_train_norm.astype(np.float32),
+            y_train,
+            active_features,
+            k=k,
+            figures_dir=fig_dir,
+            boruta_max_iter=boruta_max_iter,
+        )
+        entries, _, _ = evaluate_tid_classifiers_on_split(
+            X_train_norm=X_train_norm.astype(np.float32),
+            y_train=y_train,
+            X_test_norm=X_test_norm,
+            y_test=y_test,
+            selected_features=selected_features,
+            active_features=active_features,
+            labels_ordered=labels_ordered,
+            k=k,
+            scm_dl_epochs=scm_dl_epochs,
+            save_artifacts=False,
+        )
+
+        best_fold = max(entries, key=lambda e: (e["test_f1_macro"], e["test_accuracy"]))
+        per_fold_summaries.append(
+            {
+                "held_out_participant": held_out_pid,
+                "num_test_samples": len(test_df),
+                "best_model": best_fold["model_name"],
+                "best_accuracy": best_fold["test_accuracy"],
+                "best_macro_f1": best_fold["test_f1_macro"],
+            }
+        )
+        for e in entries:
+            agg_scores.setdefault(e["model_name"], []).append(
+                {
+                    "acc": e["test_accuracy"],
+                    "prec": e["test_precision_macro"],
+                    "rec": e["test_recall_macro"],
+                    "f1": e["test_f1_macro"],
+                }
+            )
+
+    summary_rows = []
+    for model_name, vals in agg_scores.items():
+        summary_rows.append(
+            {
+                "model_name": model_name,
+                "mean_accuracy": float(np.mean([v["acc"] for v in vals])),
+                "mean_precision_macro": float(np.mean([v["prec"] for v in vals])),
+                "mean_recall_macro": float(np.mean([v["rec"] for v in vals])),
+                "mean_f1_macro": float(np.mean([v["f1"] for v in vals])),
+            }
+        )
+    summary_rows.sort(key=lambda r: (r["mean_f1_macro"], r["mean_accuracy"]), reverse=True)
+
+    pd.DataFrame(summary_rows).to_csv(out_dir / f"ExpB_Summary_{timestamp}.csv", sep=";", index=False)
+    report = {
+        "status": "completed",
+        "experiment": "Experiment_B_Unseen_User",
+        "num_participants": len(participants),
+        "participants": participants,
+        "num_selected_features": k,
+        "pitch_invariant_only": pitch_invariant_only,
+        "best_model": summary_rows[0]["model_name"],
+        "per_participant": per_fold_summaries,
+        "models": summary_rows,
+        "results_dir": str(out_dir),
+    }
+    with (out_dir / f"exp_b_report_{timestamp}.json").open("w", encoding="utf-8") as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
     return report
 
 

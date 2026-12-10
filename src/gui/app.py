@@ -137,7 +137,7 @@ class FiyuuApp(ctk.CTk):
         )
         self.lbl_cmd_count_badge.pack(side="right", padx=6, pady=12)
 
-        c_color = "#1f4e3d" if self.os_ctrl.is_native_c_loaded else "#664d1a"
+        c_color = "#1f4e3d" if self.os_ctrl.is_pure_python else "#664d1a"
         c_lbl = ctk.CTkLabel(
             header,
             text=f"Kontrol: {self.os_ctrl.backend_name}",
@@ -232,7 +232,7 @@ class FiyuuApp(ctk.CTk):
         self.ent_cmd_hint = ctk.CTkEntry(right, height=36)
         self.ent_cmd_hint.pack(fill="x", padx=18, pady=(4, 12))
 
-        ctk.CTkLabel(right, text="Tetiklenecek Windows Aksiyonu (C Modülü):").pack(
+        ctk.CTkLabel(right, text="Tetiklenecek Windows Aksiyonu (Saf Python Win32):").pack(
             anchor="w", padx=18
         )
         self.opt_cmd_action = ctk.CTkOptionMenu(
@@ -252,7 +252,7 @@ class FiyuuApp(ctk.CTk):
 
         ctk.CTkButton(
             btn_row,
-            text="⚡ Aksiyonu Şimdi Test Et (C DLL)",
+            text="⚡ Aksiyonu Şimdi Test Et (Python)",
             height=38,
             fg_color="#3b5998",
             command=self._on_test_selected_action,
@@ -497,10 +497,17 @@ class FiyuuApp(ctk.CTk):
 
         self.sw_augment = ctk.CTkSwitch(
             top,
-            text="Train Veri Çoğaltma (x4)",
+            text="Train Çoğaltma (x5)",
         )
         self.sw_augment.select()
-        self.sw_augment.pack(side="left", padx=8, pady=10)
+        self.sw_augment.pack(side="left", padx=6, pady=10)
+
+        self.sw_pitch_invariant = ctk.CTkSwitch(
+            top,
+            text="🎯 Desen Odaklı (Frekans-Bağımsız)",
+        )
+        self.sw_pitch_invariant.select()
+        self.sw_pitch_invariant.pack(side="left", padx=8, pady=10)
 
         self.btn_train = ctk.CTkButton(
             top,
@@ -1220,6 +1227,7 @@ class FiyuuApp(ctk.CTk):
     def _on_start_training(self) -> None:
         self.btn_train.configure(state="disabled")
         use_aug = bool(self.sw_augment.get())
+        pitch_inv = bool(self.sw_pitch_invariant.get())
         k_val = int(self.opt_k_features.get())
         ep_val = int(self.opt_scm_epochs.get())
 
@@ -1244,6 +1252,7 @@ class FiyuuApp(ctk.CTk):
                     num_selected_features=k_val,
                     scm_dl_epochs=ep_val,
                     use_augmentation=use_aug,
+                    pitch_invariant_only=pitch_inv,
                     progress_cb=lambda m: self.ui_queue.put(("train_progress", m)),
                 )
                 self.ui_queue.put(("train_done", rep))
